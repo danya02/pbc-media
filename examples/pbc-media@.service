@@ -1,0 +1,25 @@
+# /etc/systemd/system/pbc-media@.service
+#
+# Template unit triggered by the udev rule. The instance name (%i / %I) is the
+# kernel device name, e.g. "sdb1", so the device path becomes /dev/sdb1.
+#
+# Installation:
+#   sudo cp pbc-media@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo cp pbc-media.rules /etc/udev/rules.d/99-pbc-media.rules
+#   sudo udevadm control --reload-rules
+
+[Unit]
+Description=Proxmox backup of removable drive /dev/%I
+# Ensure the block device is ready before we start
+After=dev-%i.device
+Requires=dev-%i.device
+
+[Service]
+Type=oneshot
+# Replace with the user that owns ~/.config/pbc-media/config.toml
+User=YOUR_USER
+ExecStart=/usr/local/bin/pbc-media device /dev/%I
+
+[Install]
+WantedBy=multi-user.target
