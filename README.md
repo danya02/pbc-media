@@ -78,13 +78,24 @@ password   = "your-api-token-secret-here"
 default_namespace = "portable-drives"
 
 # Shell commands run after each backup. Use notify-send, curl, mail, etc.
-on_success = "notify-send 'Backup complete' 'Drive backed up and ejected.'"
-on_failure = "notify-send -u critical 'Backup FAILED' 'Check journalctl for details.'"
+on_success = "notify-send 'Backup complete' \"$PBC_DRIVE_NAME backed up and ejected.\""
+on_failure = "notify-send -u critical 'Backup FAILED' \"$PBC_DRIVE_NAME: $PBC_ERROR\""
 
 # Shell command run when an unknown drive is detected for the first time.
 # The drive has been ejected at this point; the template config is on the drive.
 on_new_drive = "notify-send 'New drive detected' 'Edit PBC-CONFIG.toml on the drive to enable backups.'"
 ```
+
+Hooks receive context as environment variables, so a single command can report
+which drive and what happened:
+
+| Variable | Set for | Meaning |
+|----------|---------|---------|
+| `PBC_EVENT` | all hooks | `success`, `failure`, or `new_drive` |
+| `PBC_DRIVE_NAME` | once the drive config is read | the `name` from `PBC-CONFIG.toml` |
+| `PBC_MOUNT_POINT` | when mounted | where the drive is mounted |
+| `PBC_DEVICE` | `device` mode | the block device path, e.g. `/dev/sdb1` |
+| `PBC_ERROR` | `on_failure` | the error message |
 
 If `password` is omitted, `pbc-media` inherits `PBS_PASSWORD` from the
 environment, so you can still override it externally if needed.
@@ -144,6 +155,10 @@ pbc-media device /dev/sdb1
 
 ## 6. Automatic detection via udev and systemd
 
+> **Deploying on a server?** See [`deploy/DEPLOY.md`](deploy/DEPLOY.md) for a
+> one-shot installer (`deploy/setup-debian.sh`) that does everything in this
+> section, including the polkit rule required for headless mounting.
+
 Install the example files so any plugged-in USB drive triggers a backup
 automatically.
 
@@ -165,6 +180,16 @@ sudo systemctl edit pbc-media@.service
 ```sh
 sudo cp examples/pbc-media.rules /etc/udev/rules.d/99-pbc-media.rules
 sudo udevadm control --reload-rules
+```
+
+**Install the polkit rule (required on headless servers):**
+
+Without an active login session, udisks2 refuses to mount drives for the
+service user. Grant the needed actions explicitly (edit `YOUR_USER` first):
+
+```sh
+sudo cp examples/pbc-media.polkit.rules /etc/polkit-1/rules.d/49-pbc-media.rules
+sudo systemctl restart polkit
 ```
 
 From now on, plugging in any USB storage device fires

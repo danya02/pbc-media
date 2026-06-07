@@ -14,7 +14,9 @@ pub struct BackupArgs<'a> {
 
 pub fn run_backup(args: &BackupArgs) -> Result<()> {
     let mut cmd = build_command(args)?;
-    let status = cmd.status().context("failed to run proxmox-backup-client")?;
+    let status = cmd
+        .status()
+        .context("failed to run proxmox-backup-client")?;
     if !status.success() {
         bail!("proxmox-backup-client exited with {}", status);
     }

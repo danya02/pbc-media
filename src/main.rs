@@ -14,9 +14,10 @@ use clap::Parser;
 use backup::{BackupArgs, run_backup};
 use cli::{Args, Command};
 use config::{
-    DRIVE_CONFIG_FILENAME, load_drive_config, load_global_config, write_drive_config_template,
+    DRIVE_CONFIG_FILENAME, GlobalConfig, load_drive_config, load_global_config,
+    write_drive_config_template,
 };
-use notify::run_hook;
+use notify::{HookContext, run_hook_opt};
 
 fn main() {
     let args = Args::parse();
@@ -39,30 +40,107 @@ fn run(args: Args) -> Result<()> {
 
 fn backup_mounted(mount_point: &Path) -> Result<()> {
     let global = load_global_config()?;
+    process_drive(&global, mount_point, None)
+}
+
+fn backup_device(device_path: &Path) -> Result<()> {
+    let global = load_global_config()?;
+    let device = device_path.to_string_lossy().into_owned();
+
+    let mount_point = match udisks::mount(device_path) {
+        Ok(mp) => mp,
+        Err(e) => {
+            let err = format!("{:#}", e);
+            run_hook_opt(
+                &global.on_failure,
+                &HookContext {
+                    event: "failure",
+                    device: Some(&device),
+                    error: Some(&err),
+                    ..Default::default()
+                },
+            );
+            return Err(e);
+        }
+    };
+
+    // The guard ensures the drive is always unmounted and powered off when this
+    // function returns, no matter how `process_drive` exits (success, backup
+    // failure, or a malformed config error).
+    let _guard = EjectGuard {
+        device: device_path,
+    };
+
+    process_drive(&global, &mount_point, Some(&device))
+}
+
+/// Shared logic for both subcommands once a mount point is available.
+///
+/// `device` is `Some` only in `device` mode; it is used purely to vary user
+/// messages and to populate hook context.
+fn process_drive(global: &GlobalConfig, mount_point: &Path, device: Option<&str>) -> Result<()> {
+    let mp_str = mount_point.to_str();
 
     let config_path = mount_point.join(DRIVE_CONFIG_FILENAME);
     if !config_path.exists() {
-        match write_drive_config_template(mount_point) {
+        return match write_drive_config_template(mount_point) {
             Ok(()) => {
+                let next_step = if device.is_some() {
+                    "plug the drive back in"
+                } else {
+                    "run again"
+                };
                 println!(
-                    "Created {} — edit it to enable backups, then run again.",
-                    config_path.display()
+                    "Created {} — edit it to enable backups, then {}.",
+                    config_path.display(),
+                    next_step
                 );
-                if let Some(cmd) = &global.on_new_drive {
-                    run_hook(cmd);
-                }
+                run_hook_opt(
+                    &global.on_new_drive,
+                    &HookContext {
+                        event: "new_drive",
+                        mount_point: mp_str,
+                        device,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
             }
             Err(e) => {
-                if let Some(cmd) = &global.on_failure {
-                    run_hook(cmd);
-                }
-                return Err(e);
+                let err = format!("{:#}", e);
+                run_hook_opt(
+                    &global.on_failure,
+                    &HookContext {
+                        event: "failure",
+                        mount_point: mp_str,
+                        device,
+                        error: Some(&err),
+                        ..Default::default()
+                    },
+                );
+                Err(e)
             }
-        }
-        return Ok(());
+        };
     }
 
-    let drive = load_drive_config(mount_point)?;
+    let drive = match load_drive_config(mount_point) {
+        Ok(d) => d,
+        Err(e) => {
+            let err = format!("{:#}", e);
+            run_hook_opt(
+                &global.on_failure,
+                &HookContext {
+                    event: "failure",
+                    mount_point: mp_str,
+                    device,
+                    error: Some(&err),
+                    ..Default::default()
+                },
+            );
+            return Err(e);
+        }
+    };
+
     if !drive.enabled {
         println!("Backup is disabled for this drive (enabled = false in config).");
         return Ok(());
@@ -70,96 +148,49 @@ fn backup_mounted(mount_point: &Path) -> Result<()> {
 
     let result = run_backup(&BackupArgs {
         mount_point,
-        global: &global,
+        global,
         drive: &drive,
     });
 
     match &result {
-        Ok(()) => {
-            if let Some(cmd) = &global.on_success {
-                run_hook(cmd);
-            }
-        }
-        Err(_) => {
-            if let Some(cmd) = &global.on_failure {
-                run_hook(cmd);
-            }
+        Ok(()) => run_hook_opt(
+            &global.on_success,
+            &HookContext {
+                event: "success",
+                drive_name: Some(&drive.name),
+                mount_point: mp_str,
+                device,
+                ..Default::default()
+            },
+        ),
+        Err(e) => {
+            let err = format!("{:#}", e);
+            run_hook_opt(
+                &global.on_failure,
+                &HookContext {
+                    event: "failure",
+                    drive_name: Some(&drive.name),
+                    mount_point: mp_str,
+                    device,
+                    error: Some(&err),
+                },
+            );
         }
     }
 
     result
 }
 
-fn backup_device(device_path: &Path) -> Result<()> {
-    let global = load_global_config()?;
+/// Unmounts and powers off the device when dropped, so cleanup always runs.
+struct EjectGuard<'a> {
+    device: &'a Path,
+}
 
-    let mount_point = match udisks::mount(device_path) {
-        Ok(mp) => mp,
-        Err(e) => {
-            if let Some(cmd) = &global.on_failure {
-                run_hook(cmd);
-            }
-            return Err(e);
-        }
-    };
-
-    let config_path = mount_point.join(DRIVE_CONFIG_FILENAME);
-    if !config_path.exists() {
-        match write_drive_config_template(&mount_point) {
-            Ok(()) => {
-                println!(
-                    "Created {} — edit it to enable backups, then plug the drive back in.",
-                    config_path.display()
-                );
-                if let Some(cmd) = &global.on_new_drive {
-                    run_hook(cmd);
-                }
-            }
-            Err(e) => {
-                if let Some(cmd) = &global.on_failure {
-                    run_hook(cmd);
-                }
-                // drive is read-only or unwritable; still eject cleanly
-                warn_on_err(udisks::unmount(device_path), "unmount");
-                warn_on_err(udisks::power_off(device_path), "power-off");
-                return Err(e);
-            }
-        }
-        warn_on_err(udisks::unmount(device_path), "unmount");
-        warn_on_err(udisks::power_off(device_path), "power-off");
-        return Ok(());
+impl Drop for EjectGuard<'_> {
+    fn drop(&mut self) {
+        warn_on_err(udisks::unmount(self.device), "unmount");
+        warn_on_err(udisks::power_off(self.device), "power-off");
     }
-
-    let drive = load_drive_config(&mount_point)?;
-    if !drive.enabled {
-        warn_on_err(udisks::unmount(device_path), "unmount");
-        warn_on_err(udisks::power_off(device_path), "power-off");
-        return Ok(());
-    }
-
-    let result = run_backup(&BackupArgs {
-        mount_point: &mount_point,
-        global: &global,
-        drive: &drive,
-    });
-
-    match &result {
-        Ok(()) => {
-            if let Some(cmd) = &global.on_success {
-                run_hook(cmd);
-            }
-        }
-        Err(_) => {
-            if let Some(cmd) = &global.on_failure {
-                run_hook(cmd);
-            }
-        }
-    }
-
-    warn_on_err(udisks::unmount(device_path), "unmount");
-    warn_on_err(udisks::power_off(device_path), "power-off");
-
-    result
 }
 
 fn warn_on_err(result: Result<()>, operation: &str) {

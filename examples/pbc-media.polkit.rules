@@ -1,0 +1,25 @@
+// /etc/polkit-1/rules.d/49-pbc-media.rules
+//
+// Allow the pbc-media service user to mount, unmount, eject and power off
+// removable drives via udisks2 WITHOUT an active login session.
+//
+// This is required on a headless server: a systemd system service has no
+// active seat session, so by default udisks2 demands admin authentication for
+// these actions. Because pbc-media runs udisksctl with --no-user-interaction,
+// that prompt can never be answered and the mount silently fails. This rule
+// grants the actions outright for one specific user.
+//
+// Replace "YOUR_USER" with the User= from pbc-media@.service, then:
+//   sudo cp pbc-media.polkit.rules /etc/polkit-1/rules.d/49-pbc-media.rules
+//   sudo systemctl restart polkit
+
+polkit.addRule(function(action, subject) {
+    if (subject.user == "YOUR_USER" &&
+        (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
+         action.id == "org.freedesktop.udisks2.filesystem-unmount-others" ||
+         action.id == "org.freedesktop.udisks2.eject-media" ||
+         action.id == "org.freedesktop.udisks2.power-off-drive")) {
+        return polkit.Result.YES;
+    }
+});

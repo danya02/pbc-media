@@ -8,6 +8,10 @@
 #   sudo systemctl daemon-reload
 #   sudo cp pbc-media.rules /etc/udev/rules.d/99-pbc-media.rules
 #   sudo udevadm control --reload-rules
+#
+# NOTE: on a headless server the service user has no active login session, so
+# udisks will refuse to mount unless you also install the polkit rule
+# (examples/pbc-media.polkit.rules).
 
 [Unit]
 Description=Proxmox backup of removable drive /dev/%I
@@ -17,9 +21,14 @@ Requires=dev-%i.device
 
 [Service]
 Type=oneshot
-# Replace with the user that owns ~/.config/pbc-media/config.toml
+# Replace with the user that owns ~/.config/pbc-media/config.toml (or that the
+# polkit rule grants mount rights to). The /etc/pbc-media/config.toml fallback
+# works for any user.
 User=YOUR_USER
 ExecStart=/usr/local/bin/pbc-media device /dev/%I
+# Don't hang forever if the NAS is unreachable; the drive still gets ejected
+# because pbc-media's cleanup runs on the way out.
+TimeoutStartSec=2h
 
 [Install]
 WantedBy=multi-user.target

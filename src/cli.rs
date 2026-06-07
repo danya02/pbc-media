@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "pbc-media", about = "Back up removable media to Proxmox Backup Server")]
+#[command(
+    name = "pbc-media",
+    about = "Back up removable media to Proxmox Backup Server"
+)]
 pub struct Args {
     #[command(subcommand)]
     pub command: Command,

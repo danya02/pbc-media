@@ -1,9 +1,13 @@
 # /etc/udev/rules.d/99-pbc-media.rules
 #
-# Trigger pbc-media for every USB storage partition that has a filesystem.
-# On first detection, pbc-media writes a template .pbc-media.toml to the drive
+# Trigger pbc-media for every USB storage *partition* that has a filesystem.
+# On first detection, pbc-media writes a template PBC-CONFIG.toml to the drive
 # root (with enabled = false) and ejects the drive. Edit the file to enable
 # backups, then plug the drive back in.
+#
+# DEVTYPE=="partition" keeps this from also firing on the whole-disk device
+# (/dev/sdb) and from firing more than once on multi-partition drives.
 
-ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}!="", \
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", \
+  ENV{ID_BUS}=="usb", ENV{ID_FS_TYPE}!="", \
   TAG+="systemd", ENV{SYSTEMD_WANTS}="pbc-media@%k.service"

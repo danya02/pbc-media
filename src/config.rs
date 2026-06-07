@@ -39,9 +39,10 @@ pub fn load_global_config() -> Result<GlobalConfig> {
 
 fn global_config_paths() -> Vec<std::path::PathBuf> {
     let mut paths = Vec::new();
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+    let non_empty = |s: std::ffi::OsString| (!s.is_empty()).then_some(s);
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").and_then(non_empty) {
         paths.push(Path::new(&xdg).join("pbc-media/config.toml"));
-    } else if let Some(home) = std::env::var_os("HOME") {
+    } else if let Some(home) = std::env::var_os("HOME").and_then(non_empty) {
         paths.push(Path::new(&home).join(".config/pbc-media/config.toml"));
     }
     paths.push("/etc/pbc-media/config.toml".into());
