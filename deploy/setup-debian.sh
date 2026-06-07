@@ -7,12 +7,16 @@
 #   sudo ./deploy/setup-debian.sh
 #
 # It will:
-#   1. install dependencies (udisks2, proxmox-backup-client, build tools, rust)
-#   2. build pbc-media and install it to /usr/local/bin
+#   1. install dependencies (udisks2, proxmox-backup-client)
+#   2. install pbc-media to /usr/local/bin (prebuilt download, or build fallback)
 #   3. create the service user
 #   4. write /etc/pbc-media/config.toml (mode 600) if missing
 #   5. install the systemd template unit, udev rule and polkit rule
 #   6. reload udev / systemd / polkit
+#
+# By default it downloads a prebuilt static binary from the GitHub Releases of
+# danya02/pbc-media, so no Rust toolchain is needed on the VM. It also works
+# from a repo checkout, and can build from source as a fallback.
 #
 # Configure via environment variables (or edit the defaults below):
 #
@@ -20,6 +24,9 @@
 #   PBS_REPOSITORY='user@pbs!pbc-media@nas:datastore' \
 #   PBS_PASSWORD='your-api-token-secret' \
 #   sudo -E ./deploy/setup-debian.sh
+#
+#   PBC_VERSION=v0.1.0          # pin a release tag (default: latest)
+#   PBC_BUILD_FROM_SOURCE=1     # build with cargo instead of downloading
 #
 # PBS_REPOSITORY / PBS_PASSWORD are optional; if omitted, a placeholder config
 # is written for you to edit afterwards. Re-running the script is safe.
@@ -31,23 +38,36 @@ set -euo pipefail
 PBC_USER="${PBC_USER:-pbcmedia}"
 PBS_REPOSITORY="${PBS_REPOSITORY:-}"
 PBS_PASSWORD="${PBS_PASSWORD:-}"
+PBC_REPO="${PBC_REPO:-danya02/pbc-media}"
+PBC_VERSION="${PBC_VERSION:-latest}"
+PBC_BUILD_FROM_SOURCE="${PBC_BUILD_FROM_SOURCE:-0}"
 BIN_DEST="/usr/local/bin/pbc-media"
 CONFIG_DIR="/etc/pbc-media"
 CONFIG_FILE="${CONFIG_DIR}/config.toml"
 
-# Repo root = parent of this script's directory.
+# Repo root = parent of this script's directory, if we're inside a checkout.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+[ -f "${REPO_DIR}/Cargo.toml" ] || REPO_DIR=""
 
 log() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root (use sudo)"
-[ -f "${REPO_DIR}/Cargo.toml" ] || die "run this from the pbc-media repo checkout"
+if [ "${PBC_BUILD_FROM_SOURCE}" = "1" ] && [ -z "${REPO_DIR}" ]; then
+    die "PBC_BUILD_FROM_SOURCE=1 requires running from a repo checkout"
+fi
 
 CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
 [ -n "${CODENAME}" ] || die "could not determine Debian codename from /etc/os-release"
+
+# Map the host architecture to a release target triple.
+case "$(uname -m)" in
+    x86_64|amd64)  TARGET="x86_64-unknown-linux-musl" ;;
+    aarch64|arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    *) TARGET="" ;;  # unknown arch -> fall back to building from source
+esac
 
 # ---- 1. dependencies ---------------------------------------------------------
 
@@ -55,7 +75,7 @@ log "Installing base packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends \
-    ca-certificates curl wget gnupg udisks2 polkitd build-essential pkg-config
+    ca-certificates curl wget gnupg tar udisks2 polkitd
 
 log "Configuring the Proxmox Backup client APT repository"
 install -d -m 0755 /etc/apt/keyrings
@@ -71,31 +91,76 @@ apt-get update -qq
 log "Installing proxmox-backup-client"
 apt-get install -y --no-install-recommends proxmox-backup-client
 
-# ---- 2. build + install binary ----------------------------------------------
+# ---- 2. install binary -------------------------------------------------------
 
-# edition 2024 needs Rust >= 1.85, which is newer than Debian's packaged cargo,
-# so install the toolchain via rustup if a recent enough cargo isn't present.
-need_rustup=1
-if command -v cargo >/dev/null 2>&1; then
-    ver="$(cargo --version | awk '{print $2}')"
-    major="${ver%%.*}"; rest="${ver#*.}"; minor="${rest%%.*}"
-    if [ "${major}" -gt 1 ] || { [ "${major}" -eq 1 ] && [ "${minor}" -ge 85 ]; }; then
-        need_rustup=0
+build_from_source() {
+    [ -n "${REPO_DIR}" ] || die "no repo checkout available to build from"
+    apt-get install -y --no-install-recommends build-essential pkg-config
+
+    # edition 2024 needs Rust >= 1.85, newer than Debian's packaged cargo, so
+    # install the toolchain via rustup if a recent enough cargo isn't present.
+    local cargo_bin="cargo" need_rustup=1 ver major rest minor
+    if command -v cargo >/dev/null 2>&1; then
+        ver="$(cargo --version | awk '{print $2}')"
+        major="${ver%%.*}"; rest="${ver#*.}"; minor="${rest%%.*}"
+        if [ "${major}" -gt 1 ] || { [ "${major}" -eq 1 ] && [ "${minor}" -ge 85 ]; }; then
+            need_rustup=0
+        fi
     fi
-fi
+    if [ "${need_rustup}" -eq 1 ]; then
+        log "Installing Rust toolchain via rustup"
+        export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
+        curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+        cargo_bin="/opt/rust/cargo/bin/cargo"
+    fi
 
-CARGO_BIN="cargo"
-if [ "${need_rustup}" -eq 1 ]; then
-    log "Installing Rust toolchain via rustup"
-    export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
-    CARGO_BIN="/opt/rust/cargo/bin/cargo"
-fi
+    log "Building pbc-media from source (release)"
+    ( cd "${REPO_DIR}" && "${cargo_bin}" build --release )
+    install -m 0755 "${REPO_DIR}/target/release/pbc-media" "${BIN_DEST}"
+}
 
-log "Building pbc-media (release)"
-( cd "${REPO_DIR}" && "${CARGO_BIN}" build --release )
-install -m 0755 "${REPO_DIR}/target/release/pbc-media" "${BIN_DEST}"
-log "Installed ${BIN_DEST}"
+download_prebuilt() {
+    [ -n "${TARGET}" ] || { warn "no prebuilt binary for $(uname -m)"; return 1; }
+
+    local base archive url tmp
+    if [ "${PBC_VERSION}" = "latest" ]; then
+        base="https://github.com/${PBC_REPO}/releases/latest/download"
+    else
+        base="https://github.com/${PBC_REPO}/releases/download/${PBC_VERSION}"
+    fi
+    archive="pbc-media-${TARGET}.tar.gz"
+    url="${base}/${archive}"
+    tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '${tmp}'" RETURN
+
+    log "Downloading ${url}"
+    curl -fsSL "${url}" -o "${tmp}/${archive}" || { warn "download failed"; return 1; }
+
+    # Verify the checksum if the release publishes one (best effort). The
+    # .sha256 file already names the archive, so sha256sum -c works directly.
+    if curl -fsSL "${url}.sha256" -o "${tmp}/${archive}.sha256" 2>/dev/null; then
+        ( cd "${tmp}" && sha256sum -c "${archive}.sha256" ) \
+            || { warn "checksum verification failed"; return 1; }
+        log "Checksum verified"
+    fi
+
+    tar -xzf "${tmp}/${archive}" -C "${tmp}"
+    local bin
+    bin="$(find "${tmp}" -type f -name pbc-media | head -n1)"
+    [ -n "${bin}" ] || { warn "pbc-media not found in archive"; return 1; }
+    install -m 0755 "${bin}" "${BIN_DEST}"
+}
+
+if [ "${PBC_BUILD_FROM_SOURCE}" = "1" ]; then
+    build_from_source
+elif download_prebuilt; then
+    :
+else
+    warn "falling back to building from source"
+    build_from_source
+fi
+log "Installed ${BIN_DEST} ($("${BIN_DEST}" --version 2>/dev/null || echo pbc-media))"
 
 # ---- 3. service user ---------------------------------------------------------
 

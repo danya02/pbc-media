@@ -1,0 +1,48 @@
+name: release
+
+# Build static binaries and attach them to a GitHub Release whenever a version
+# tag is pushed. The deploy script downloads these instead of building on the VM.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# You can also run it manually from the Actions tab (workflow_dispatch); that
+# build uploads artifacts but does not create a Release.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-musl
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # Static musl binaries run on any Debian/Linux without glibc version
+      # concerns. Cross-compilation is handled by the upload action via `cross`.
+      - name: Build and upload
+        uses: taiki-e/upload-rust-binary-action@v1
+        with:
+          bin: pbc-media
+          target: ${{ matrix.target }}
+          archive: pbc-media-$target
+          # tar.gz on Linux; include docs for convenience.
+          tar: all
+          include: README.md,LICENSE
+          checksum: sha256
+          # Only create/attach to a Release on tag pushes.
+          token: ${{ secrets.GITHUB_TOKEN }}

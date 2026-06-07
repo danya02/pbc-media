@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "pbc-media",
+    version,
     about = "Back up removable media to Proxmox Backup Server"
 )]
 pub struct Args {

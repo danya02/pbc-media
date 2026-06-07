@@ -6,10 +6,11 @@ against Debian 12 (bookworm) and 13 (trixie).
 
 ## Quick start
 
-On the VM, as root, from a checkout of this repository:
+By default the script **downloads a prebuilt static binary** from the project's
+GitHub Releases, so the VM needs no Rust toolchain. On the VM, as root:
 
 ```sh
-git clone <this-repo> pbc-media && cd pbc-media
+git clone https://github.com/danya02/pbc-media && cd pbc-media
 
 # Option A — fill the config in now:
 PBS_REPOSITORY='user@pbs!pbc-media@your-nas:datastore' \
@@ -23,13 +24,28 @@ sudo ./deploy/setup-debian.sh
 > Use `sudo -E` (or run as root directly) so the `PBS_*` environment variables
 > reach the script.
 
+### Knobs
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PBC_USER` | `pbcmedia` | service user to create/run as |
+| `PBC_VERSION` | `latest` | release tag to download, e.g. `v0.1.0` |
+| `PBC_BUILD_FROM_SOURCE` | `0` | set `1` to build with cargo instead of downloading |
+| `PBC_REPO` | `danya02/pbc-media` | GitHub repo to fetch releases from |
+| `PBS_REPOSITORY`, `PBS_PASSWORD` | — | written into the config if provided |
+
+If no prebuilt binary exists for the host architecture (or the download fails),
+the script automatically falls back to building from source — which requires
+running from a repo checkout and pulls in a Rust toolchain via rustup.
+
 ## What it does
 
-1. Installs `udisks2`, `polkitd`, build tools, and the Proxmox APT repo, then
+1. Installs `udisks2`, `polkitd`, the Proxmox APT repo, and
    `proxmox-backup-client`.
-2. Installs a recent Rust toolchain via rustup if the packaged `cargo` is too
-   old (edition 2024 needs Rust ≥ 1.85), builds `pbc-media --release`, and
-   installs it to `/usr/local/bin/pbc-media`.
+2. Installs `pbc-media` to `/usr/local/bin/pbc-media` — by default by
+   downloading the static musl binary for the host architecture (with checksum
+   verification when the release publishes one), or by building from source as
+   a fallback.
 3. Creates a system user (default `pbcmedia`, override with `PBC_USER=`).
 4. Writes `/etc/pbc-media/config.toml` (mode 0640, owned `root:pbcmedia`) if it
    doesn't already exist. Re-running never clobbers an existing config.
@@ -76,12 +92,29 @@ template to its root and ejects it. Edit that file (`enabled = true`,
 
 ## Updating
 
-Pull new code and re-run the installer; it rebuilds, reinstalls the binary, and
-refreshes the unit/rule files while leaving your config in place:
+Pull new code and re-run the installer; it reinstalls the binary (downloading
+the latest release by default) and refreshes the unit/rule files while leaving
+your config in place:
 
 ```sh
 git pull && sudo ./deploy/setup-debian.sh
+# or pin a version:
+PBC_VERSION=v0.2.0 sudo ./deploy/setup-debian.sh
 ```
+
+## Cutting a release (maintainer)
+
+Binaries are built by [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+on tag push. It cross-compiles static musl binaries for `x86_64` and `aarch64`,
+then attaches `pbc-media-<target>.tar.gz` (+ `.sha256`) to a GitHub Release.
+
+```sh
+# bump version in Cargo.toml first, then:
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The deploy script's `latest` download tracks the newest such release.
 
 ## Uninstalling
 
